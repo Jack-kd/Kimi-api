@@ -200,7 +200,8 @@ class MainActivity : Activity() {
     private fun copyBaseUrl() {
         val host = if (settings.lanBind) localIp() else "127.0.0.1"
         val url = "http://$host:${settings.port}/v1"
-        clipboard.primaryClip = android.content.ClipData.newPlainText("url", url)
+        val cm = getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+        cm.primaryClip = android.content.ClipData.newPlainText("url", url)
         Toast.makeText(this, "已复制 $url", Toast.LENGTH_SHORT).show()
     }
 
