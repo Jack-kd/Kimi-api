@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Kimi API</string>
+    <string name="channel_name">Kimi API 网关</string>
+    <string name="notification_text">本地 API 网关运行中</string>
+</resources>
