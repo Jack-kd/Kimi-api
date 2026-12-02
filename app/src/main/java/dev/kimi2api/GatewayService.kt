@@ -5,12 +5,10 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
-import android.content.Context
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.os.Build
-import android.os.Handler
 import android.os.IBinder
-import android.os.Looper
 import androidx.core.app.NotificationCompat
 import dev.kimi2api.engine.KimiEngine
 import dev.kimi2api.http.GatewayServer
@@ -44,7 +42,6 @@ class GatewayService : Service() {
     private var engine: KimiEngine? = null
     private var client: KimiClient? = null
     private var server: GatewayServer? = null
-    private val handler = Handler(Looper.getMainLooper())
 
     override fun onCreate() {
         super.onCreate()
@@ -57,30 +54,69 @@ class GatewayService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
-            ACTION_STOP -> stopGateway()
-            ACTION_RESTART -> { stopGateway(); startGateway() }
+            ACTION_STOP -> {
+                teardown()
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+            }
+            ACTION_RESTART -> {
+                // 只清理资源，不 stopSelf —— 否则新启动的前台服务会被立即终止。
+                teardown()
+                startGateway()
+            }
             else -> startGateway()
         }
         return START_STICKY
     }
 
+    /** 仅释放内部资源，不结束服务生命周期。 */
+    private fun teardown() {
+        server?.stop()
+        server = null
+        engine?.shutdown()
+        engine = null
+        client = null
+        running = false
+    }
+
     private fun startGateway() {
         if (running) return
-        try {
-            val port = settings.port
-            currentPort = port
-            startForeground(NOTIFY_ID, buildNotification(port))
+        val port = settings.port
 
+        // 1) 进入前台必须最先完成且成功。
+        //    Android 14 (API 34)+ 对声明了 foregroundServiceType 的服务，
+        //    必须调用带 type 的 startForeground，否则抛 MissingForegroundServiceTypeException；
+        //    而 startForegroundService 启动后 5 秒内未进入前台会抛
+        //    ForegroundServiceDidNotStartInTimeException 导致闪退。
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(
+                    NOTIFY_ID,
+                    buildNotification(port),
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                startForeground(NOTIFY_ID, buildNotification(port))
+            }
+        } catch (t: Throwable) {
+            Logger.log("前台服务启动失败: ${t.message}")
+            stopSelf()
+            return
+        }
+
+        currentPort = port
+        running = true
+
+        // 2) 网关与网页引擎初始化。失败只记录日志，不影响前台服务存活。
+        try {
             engine = KimiEngine.get(this)
             client = KimiClient(engine!!, accounts, settings.timeoutSec)
             val srv = GatewayServer(port, RequestHandler(settings, client!!), settings.lanBind)
             srv.start()
             server = srv
-            running = true
-            currentPort = port
             Logger.log("服务启动，端口 $port")
 
-            // 后台异步确保 WebView 就绪：失败不会导致服务崩溃
             Thread {
                 try {
                     engine!!.ensureReady(30)
@@ -89,32 +125,23 @@ class GatewayService : Service() {
                 }
             }.start()
         } catch (t: Throwable) {
-            Logger.log("服务启动失败: ${t.message}")
-            running = false
-            stopSelf()
+            Logger.log("网关初始化失败: ${t.message}")
+            teardown()
         }
     }
 
-    private fun stopGateway() {
-        server?.stop()
-        server = null
-        engine?.shutdown()
-        engine = null
-        client = null
-        running = false
-        stopForeground(true)
-        stopSelf()
-    }
-
     override fun onDestroy() {
-        server?.stop()
-        running = false
+        teardown()
         super.onDestroy()
     }
 
     private fun buildNotification(port: Int): Notification {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val ch = NotificationChannel(CHANNEL_ID, getString(R.string.channel_name), NotificationManager.IMPORTANCE_LOW)
+            val ch = NotificationChannel(
+                CHANNEL_ID,
+                getString(R.string.channel_name),
+                NotificationManager.IMPORTANCE_LOW
+            )
             getSystemService(NotificationManager::class.java).createNotificationChannel(ch)
         }
         val intent = Intent(this, MainActivity::class.java)
